@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141918">
+  <meta name="description" content="Explore the Ashen Reach and discover the work of Muhammadreza Haghiri, AI engineer and technical founder.">
+  <title>Ashen Reach | Muhammadreza Haghiri's Animated Résumé</title>
+  <link rel="icon" href="compass.svg" type="image/svg+xml">
+  <link rel="preload" href="art/reach.webp" as="image">
+  <link rel="stylesheet" href="style.css">
+  <script src="quests.js" defer></script>
+  <script src="game.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="frame bar">
+      <a class="wordmark" href="./" aria-label="Ashen Reach home">
+        <img src="compass.svg" width="36" height="36" alt="">
+        <span>Ashen Reach <small>Animated résumé</small></span>
+      </a>
+      <nav aria-label="Main navigation">
+        <button id="map-link" class="nav-button" type="button" hidden>Trail map</button>
+        <button id="journal-link" class="nav-button" type="button" hidden>Journal <span id="journal-count">0/4</span></button>
+        <a class="resume-link" href="resume.html">Read résumé <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="scene" id="scene" aria-labelledby="scene-title" data-place="reach">
+      <div class="scene-art" aria-hidden="true"></div>
+      <div class="weather" aria-hidden="true"></div>
+      <div class="frame scene-inner">
+        <div class="scene-copy">
+          <p class="location" id="scene-location"><span aria-hidden="true">✦</span> An interactive résumé</p>
+          <h1 id="scene-title" tabindex="-1">The Ashen<br>Reach</h1>
+          <p class="identity" id="scene-identity">Muhammadreza Haghiri <span>AI Engineer &amp; Technical Founder</span></p>
+          <p class="scene-description" id="scene-description">The summit beacon has gone dark. Follow four trails through the mountains, recover its embers, and discover the work of the engineer who left them behind.</p>
+          <div class="actions" id="scene-actions">
+            <button type="button" class="button primary" id="start" hidden>Begin the journey <span aria-hidden="true">→</span></button>
+            <a class="button quiet" href="resume.html">Skip to résumé</a>
+          </div>
+          <p id="feedback" class="feedback" role="status" hidden></p>
+          <noscript><p>Enable JavaScript to play the adventure, or open the résumé above.</p></noscript>
+        </div>
+      </div>
+      <span class="scene-coordinate" id="scene-coordinate" aria-hidden="true">✦ &nbsp; The Northern Range</span>
+    </section>
+
+    <section id="trail" class="frame trail" aria-labelledby="trail-title">
+      <div class="trail-heading">
+        <div>
+          <p class="kicker">The beacon trail</p>
+          <h2 id="trail-title" tabindex="-1">Four embers in the snow</h2>
+        </div>
+        <div class="progress" aria-label="Ember progress">
+          <div id="embers" class="embers" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <span id="progress-label">0 of 4 embers found</span>
+        </div>
+      </div>
+      <div id="trail-stops" class="stops"></div>
+    </section>
+  </main>
+
+  <footer class="frame footer">
+    <span>Muhammadreza Haghiri</span>
+    <div>
+      <a href="https://github.com/prp-e">GitHub</a>
+      <a href="https://prp-e.github.io/resume/muhammadreza-haghiri-resume.pdf">Résumé PDF</a>
+      <button id="reset-link" type="button" hidden>Start over</button>
+    </div>
+  </footer>
+
+  <dialog id="journal" aria-labelledby="journal-title">
+    <div class="dialog-inner">
+      <form method="dialog"><button class="close" type="submit" aria-label="Close journal">×</button></form>
+      <p class="kicker">Ashen Reach</p>
+      <h2 id="journal-title">Field journal</h2>
+      <p id="journal-description"></p>
+      <div id="journal-entries"></div>
+    </div>
+  </dialog>
+  <dialog id="reset" aria-labelledby="reset-title">
+    <div class="dialog-inner">
+      <h2 id="reset-title">Start a new journey?</h2>
+      <p>This clears your collected embers on this device.</p>
+      <form method="dialog" class="actions">
+        <button class="button quiet" value="cancel" autofocus>Keep exploring</button>
+        <button class="button primary" value="reset">Start over</button>
+      </form>
+    </div>
+  </dialog>
+</body>
+</html>
