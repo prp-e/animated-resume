@@ -1,260 +1,517 @@
+import { Vector3, MathUtils } from './vendor/three.module.min.js';
+import { buildWorld, ground, sites, spawn } from './world.js';
+import { quests } from './quests.js';
+
 const byId = (id) => document.getElementById(id);
-const scene = byId('scene');
-const title = byId('scene-title');
-const actions = byId('scene-actions');
-const feedback = byId('feedback');
-const journal = byId('journal');
-const reset = byId('reset');
+const canvas = byId('world');
+const overlay = byId('overlay');
+const start = byId('start');
+const dialogs = ['field-note', 'journal', 'map', 'reset'].map(byId);
+const coarse = matchMedia('(pointer: coarse)').matches;
 const storageKey = 'ashen-reach.journey.v1';
-const questIds = quests.map(({ id }) => id);
-const destinations = [...quests, { id: 'summit', label: 'The Summit Beacon', section: 'Finale', glyph: '✦' }];
+const keys = new Set();
+const trailIds = quests.map(({ id }) => id);
+const cameraDirection = new Vector3();
+const targetDirection = new Vector3();
+const markerPosition = new Vector3();
+const bearings = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const questById = new Map(quests.map((quest) => [quest.id, quest]));
+const movementKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+let world;
+let running = false;
+let entered = false;
+let drag = null;
+let pendingLock = false;
+let hadLock = false;
+let lockUnavailable = false;
+let activeTarget = null;
+let tracking = null;
+let pulse = 0;
+let saved = loadProgress();
 
-function readJourney() {
+function loadProgress() {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey));
-    const collected = questIds.filter((id) => saved.collected.includes(id));
-    const complete = saved.complete === true && collected.length === quests.length;
-    return { collected, complete, started: saved.started === true || collected.length > 0 };
+    const data = JSON.parse(localStorage.getItem(storageKey));
+    const collected = trailIds.filter((id) => data.collected.includes(id));
+    return { collected, complete: data.complete === true && collected.length === trailIds.length };
   } catch {
-    return { collected: [], complete: false, started: false };
+    return { collected: [], complete: false };
   }
 }
 
-let journey = readJourney();
-let place = 'reach';
-let stepIndex = 0;
-
-function saveJourney() {
+function persist() {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(journey));
+    localStorage.setItem(storageKey, JSON.stringify(saved));
   } catch {
-    // The full adventure is still playable if storage is unavailable.
+    // The adventure remains playable when browser storage is unavailable.
   }
 }
 
-function button(label, handler, className = 'button primary') {
-  const element = document.createElement('button');
-  element.type = 'button';
-  element.className = className;
-  element.textContent = label;
-  element.addEventListener('click', handler);
-  return element;
+function exitLock() {
+  if (document.pointerLockElement === canvas) document.exitPointerLock();
 }
 
-function resumeLink(label, anchor = '') {
-  const element = document.createElement('a');
-  element.className = 'button quiet';
-  element.href = 'resume.html' + anchor;
-  element.textContent = label;
-  return element;
+function requestLock() {
+  if (coarse || lockUnavailable || pendingLock || document.pointerLockElement === canvas) return;
+  if (!canvas.requestPointerLock) {
+    lockUnavailable = true;
+    updateControlText();
+    return;
+  }
+  pendingLock = true;
+  try {
+    const request = canvas.requestPointerLock();
+    if (request?.catch) request.catch(onLockError);
+  } catch {
+    onLockError();
+  }
 }
 
-function updateTrail() {
-  const total = journey.collected.length;
-  byId('progress-label').textContent = total + ' of ' + quests.length + ' embers found';
-  byId('journal-count').textContent = total + '/' + quests.length;
-  byId('reset-link').hidden = !journey.started;
+function onLockError() {
+  pendingLock = false;
+  lockUnavailable = true;
+  updateControlText();
+}
 
-  Array.from(byId('embers').children).forEach((ember, index) => {
-    ember.classList.toggle('lit', index < total);
+function updateControlText() {
+  byId('controls').textContent = document.pointerLockElement === canvas
+    ? 'WASD move  ·  Shift sprint  ·  E / click use  ·  Esc pause'
+    : 'WASD move  ·  Drag or ← → look  ·  E use  ·  Esc pause';
+}
+
+function clearInput() {
+  keys.clear();
+  drag = null;
+}
+
+function positionPlayer() {
+  world.camera.position.set(spawn.x, ground(spawn.x, spawn.z) + 1.68, spawn.z);
+  world.camera.rotation.set(-.018, 0, 0, 'YXZ');
+}
+
+function showOverlay() {
+  running = false;
+  clearInput();
+  exitLock();
+  overlay.hidden = false;
+  byId('hud').hidden = true;
+  byId('reticle').hidden = true;
+  byId('action-hint').hidden = true;
+  byId('objective').hidden = true;
+  byId('controls').hidden = true;
+  byId('touch-controls').hidden = true;
+  document.querySelectorAll('.marker').forEach((marker) => { marker.hidden = true; });
+  byId('intro-title').textContent = entered ? 'Journey paused' : 'The Ashen Reach';
+  byId('intro-kicker').textContent = entered ? 'Ashen Reach' : 'A first-person résumé';
+  byId('intro-identity').hidden = entered;
+  byId('intro-copy').textContent = entered
+    ? 'Return to the valley when you’re ready.'
+    : 'A snowstorm has snuffed out the summit beacon. Walk the valley, recover four embers, and discover the engineer’s work along the way.';
+  byId('start-controls').textContent = coarse ? 'Hold the arrows to walk · Drag the view to look · Tap Use near an ember' : 'WASD to move · Mouse to look · E to interact';
+  start.textContent = entered ? 'Resume exploration' : saved.collected.length > 0 ? 'Return to the valley' : 'Enter the Reach';
+  byId('reset-open').hidden = !entered && saved.collected.length === 0;
+}
+
+function play({ capture = false } = {}) {
+  entered = true;
+  overlay.hidden = true;
+  byId('hud').hidden = false;
+  byId('reticle').hidden = false;
+  byId('objective').hidden = false;
+  byId('controls').hidden = coarse;
+  byId('touch-controls').hidden = !coarse;
+  running = true;
+  canvas.focus({ preventScroll: true });
+  updateControlText();
+  if (capture) requestLock();
+}
+
+function openDialog(dialog) {
+  if (dialogs.some((item) => item.open)) return;
+  clearInput();
+  dialog.showModal();
+  exitLock();
+}
+
+function player() { return world.camera.position; }
+
+function objectiveSite() {
+  const preferred = sites.find((site) => site.id === tracking);
+  if (preferred) return preferred;
+  return sites.find((site) => site.id !== 'summit' && !saved.collected.includes(site.id)) ?? sites.at(-1);
+}
+
+function updateProgress() {
+  world.updateEmbers(saved.collected, saved.complete);
+  byId('count').textContent = saved.collected.length + ' / ' + trailIds.length;
+  Array.from(byId('embers').children).forEach((icon, index) => {
+    icon.classList.toggle('found', index < saved.collected.length);
   });
-
-  byId('trail-stops').replaceChildren(...destinations.map((destination) => {
-    const { id, label, section, glyph } = destination;
-    const complete = journey.collected.includes(id) || (id === 'summit' && journey.complete);
-    const locked = id === 'summit' && total < quests.length;
-    const stop = button('', () => visit(id), 'stop');
-    stop.dataset.place = id;
-    stop.disabled = locked;
-    if (place === id) stop.setAttribute('aria-current', 'location');
-    stop.classList.toggle('discovered', complete);
-
-    const symbol = document.createElement('span');
-    symbol.className = 'stop-symbol';
-    symbol.setAttribute('aria-hidden', 'true');
-    symbol.textContent = complete ? '✓' : glyph;
-    const name = document.createElement('span');
-    name.className = 'stop-name';
-    name.textContent = label;
-    const state = document.createElement('small');
-    state.textContent = complete ? section + ' · complete' : locked ? 'Requires all four embers' : section;
-    stop.append(symbol, name, state);
-    return stop;
-  }));
+  const title = byId('objective-title');
+  if (saved.complete) title.textContent = 'The beacon is alight';
+  else if (saved.collected.length === trailIds.length) title.textContent = 'Climb to the summit beacon';
+  else title.textContent = 'Recover the four embers';
 }
 
-function jumpToTrail() {
-  byId('trail-title').focus();
+function resumeRecords(records) {
+  return records.map(([name, description, id]) => {
+    const article = document.createElement('article');
+    article.className = 'record';
+    const heading = document.createElement('h3');
+    const link = document.createElement('a');
+    link.href = 'resume.html#' + id;
+    link.textContent = name;
+    const body = document.createElement('p');
+    body.textContent = description;
+    heading.append(link);
+    article.append(heading, body);
+    return article;
+  });
 }
 
-function nextDestination() {
-  return quests.find(({ id }) => !journey.collected.includes(id))?.id ?? 'summit';
-}
-
-function renderScene(location, heading, description, controls, status = '') {
-  const changingPlace = scene.dataset.place !== place;
-  if (changingPlace) {
-    scene.dataset.place = place;
-    scene.classList.remove('arriving');
-    requestAnimationFrame(() => scene.classList.add('arriving'));
+function fieldNote(target, fresh) {
+  const art = byId('note-art');
+  const records = byId('note-records');
+  const quest = questById.get(target.id);
+  art.src = 'art/' + target.id + '.webp';
+  byId('note-location').textContent = target.name;
+  byId('note-title').textContent = target.beacon ? 'The Reach is alight' : fresh ? 'Ember recovered' : quest.section;
+  byId('note-intro').textContent = target.beacon
+    ? 'The fire catches. Far below, the four lanterns answer through the snow. Your journal holds the records you recovered across the Reach.'
+    : quest.reward;
+  records.replaceChildren(...(quest ? resumeRecords(quest.records) : []));
+  if (target.beacon) {
+    const resume = document.createElement('a');
+    resume.href = 'resume.html';
+    resume.textContent = 'Read the full résumé';
+    records.append(resume);
   }
-
-  byId('scene-location').textContent = '✦  ' + location;
-  title.textContent = heading;
-  byId('scene-description').textContent = description;
-  byId('scene-coordinate').hidden = place !== 'reach';
-  byId('scene-identity').hidden = place !== 'reach';
-  actions.replaceChildren(...controls);
-  feedback.textContent = status;
-  feedback.hidden = !status;
-  title.focus();
-}
-
-function showOpening(focus = true) {
-  const label = journey.complete ? 'Return to the summit' : journey.started ? 'Continue the journey' : 'Begin the journey';
-  const controls = [button(label, () => visit(nextDestination())), resumeLink('Skip to résumé')];
-  if (focus) renderScene('An interactive résumé', 'The Ashen Reach', 'The summit beacon has gone dark. Follow four trails through the mountains, recover its embers, and discover the work of the engineer who left them behind.', controls);
-  else actions.replaceChildren(...controls);
+  openDialog(byId('field-note'));
 }
 
 function showJournal() {
-  const unlocked = quests.filter(({ id }) => journey.collected.includes(id));
-  byId('journal-description').textContent = unlocked.length
-    ? 'Records you’ve recovered along the trail.'
-    : 'Finish a stop on the trail to add its résumé records here.';
-
-  const entries = unlocked.map(({ label, section, records }) => {
+  const entries = quests.filter((quest) => saved.collected.includes(quest.id)).map((quest) => {
     const entry = document.createElement('section');
-    entry.className = 'journal-entry';
+    entry.className = 'journal-section';
     const heading = document.createElement('h3');
-    heading.textContent = section;
-    const location = document.createElement('p');
-    location.className = 'entry-place';
-    location.textContent = label;
-    entry.append(heading, location);
-
-    for (const [name, description, anchor] of records) {
-      const record = document.createElement('article');
-      const recordTitle = document.createElement('h4');
-      const link = document.createElement('a');
-      link.textContent = name;
-      link.href = 'resume.html#' + anchor;
-      const body = document.createElement('p');
-      body.textContent = description;
-      recordTitle.append(link);
-      record.append(recordTitle, body);
-      entry.append(record);
-    }
+    heading.textContent = quest.section;
+    entry.append(heading, ...resumeRecords(quest.records));
     return entry;
   });
-
-  byId('journal-entries').replaceChildren(...entries, resumeLink('Open full résumé'));
-  journal.showModal();
+  if (!entries.length) {
+    const message = document.createElement('p');
+    message.textContent = 'Approach a marked ember and use it to recover the records for that landmark.';
+    entries.push(message);
+  }
+  byId('journal-entries').replaceChildren(...entries);
+  openDialog(byId('journal'));
 }
 
-function showReward(quest, announce = false) {
-  const next = nextDestination();
-  renderScene(
-    quest.label,
-    announce ? 'Ember recovered' : quest.section,
-    quest.reward,
-    [
-      button(next === 'summit' ? 'Climb to the beacon' : 'Follow the next trail', () => visit(next)),
-      button('Read field journal', showJournal, 'button quiet'),
-      button('Choose a trail', jumpToTrail, 'button quiet'),
-    ],
-    announce ? quest.section + ' added to your journal.' : '',
-  );
+function pinPosition(element, x, z) {
+  element.style.setProperty('--x', MathUtils.clamp(50 + x * 2, 4, 96) + '%');
+  element.style.setProperty('--y', MathUtils.clamp(12 + (z + 51) * 1.18, 5, 95) + '%');
 }
 
-function showChallenge(quest, notice = '') {
-  const step = quest.steps[stepIndex];
-  const choices = step.options.map((option, index) => button(option, () => {
-    if (index !== step.answer) {
-      feedback.hidden = false;
-      feedback.textContent = 'Try again. ' + step.hint;
+function showMap() {
+  const pins = [];
+  const descriptions = [];
+  sites.forEach((site, index) => {
+    const pin = document.createElement('button');
+    pin.className = 'map-pin';
+    pin.classList.toggle('selected', objectiveSite().id === site.id);
+    pin.type = 'button';
+    const done = saved.collected.includes(site.id) || site.id === 'summit' && saved.complete;
+    pin.setAttribute('aria-label', 'Track ' + site.name + (done ? ', complete' : ''));
+    pin.textContent = done ? '✓' : index + 1;
+    pinPosition(pin, site.x, site.z);
+    pin.addEventListener('click', () => {
+      tracking = site.id;
+      byId('map').close();
+      requestLock();
+      byId('announcement').textContent = 'Tracking ' + site.name;
+    });
+    pins.push(pin);
+    const description = document.createElement('span');
+    description.textContent = (index + 1) + '. ' + site.name;
+    descriptions.push(description);
+  });
+  byId('map-pins').replaceChildren(...pins);
+  byId('map-legend').replaceChildren(...descriptions);
+  pinPosition(byId('you-pin'), player().x, player().z);
+  openDialog(byId('map'));
+}
+
+function lineClear(target, distance) {
+  for (let d = .38; d < distance - .90; d += .26) {
+    const scale = d / distance;
+    const x = MathUtils.lerp(player().x, target.position.x, scale);
+    const z = MathUtils.lerp(player().z, target.position.z, scale);
+    if (!world.canWalk(x, z)) return false;
+  }
+  return true;
+}
+
+function findTarget() {
+  world.camera.getWorldDirection(cameraDirection);
+  let nearest = 5.2;
+  let match = null;
+  for (const target of world.targets) {
+    targetDirection.subVectors(target.position, player());
+    const distance = targetDirection.length();
+    if (distance >= nearest || distance < .001) continue;
+    const aim = targetDirection.dot(cameraDirection) / distance;
+    if (aim < (distance < 2.8 ? .14 : .976) || !lineClear(target, distance)) continue;
+    nearest = distance;
+    match = target;
+  }
+  return match;
+}
+
+function use() {
+  if (!running || dialogs.some((dialog) => dialog.open)) return;
+  const target = findTarget();
+  pulse = 1;
+  if (!target) return;
+
+  if (target.beacon && saved.collected.length < trailIds.length) {
+    const remaining = trailIds.length - saved.collected.length;
+    byId('announcement').textContent = 'The beacon needs ' + remaining + ' more ' + (remaining === 1 ? 'ember.' : 'embers.');
+    return;
+  }
+
+  const fresh = target.beacon ? !saved.complete : !saved.collected.includes(target.id);
+  if (target.beacon) saved.complete = true;
+  else if (fresh) saved.collected.push(target.id);
+  if (tracking === target.id) tracking = null;
+  persist();
+  updateProgress();
+  fieldNote(target, fresh);
+}
+
+function rotate(dx, dy) {
+  world.camera.rotation.y -= dx;
+  world.camera.rotation.x = MathUtils.clamp(world.camera.rotation.x - dy, -1.42, 1.42);
+}
+
+function walk(delta) {
+  const forward = Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown'));
+  const sideways = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
+  const turning = Number(keys.has('ArrowRight')) - Number(keys.has('ArrowLeft'));
+  if (turning) rotate(turning * delta * 1.85, 0);
+  if (!forward && !sideways) return false;
+  const pace = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 7.7 : 4.65;
+  const step = pace * delta / Math.hypot(forward, sideways);
+  const sine = Math.sin(world.camera.rotation.y);
+  const cosine = Math.cos(world.camera.rotation.y);
+  const x = player().x + (sideways * cosine - forward * sine) * step;
+  const z = player().z + (-sideways * sine - forward * cosine) * step;
+  if (world.canWalk(x, player().z)) player().x = x;
+  if (world.canWalk(player().x, z)) player().z = z;
+  player().y = MathUtils.lerp(player().y, ground(player().x, player().z) + 1.68, 1 - Math.exp(-delta * 14));
+  return true;
+}
+
+function createMarkers() {
+  for (const target of world.targets) {
+    const marker = document.createElement('div');
+    marker.className = 'marker';
+    marker.hidden = true;
+    const label = document.createElement('span');
+    label.textContent = target.name;
+    const shape = document.createElement('i');
+    shape.textContent = '◇';
+    marker.append(label, shape);
+    byId('markers').append(marker);
+    target.marker = marker;
+  }
+}
+
+function updateHud() {
+  const current = objectiveSite();
+  const camera = world.camera;
+  const heading = -camera.rotation.y;
+  const aim = Math.atan2(current.x - player().x, player().z - current.z);
+  const distance = Math.round(Math.hypot(current.x - player().x, current.z - player().z));
+  byId('heading').textContent = bearings[((Math.round(heading * 4 / Math.PI) % 8) + 8) % 8];
+  byId('direction-arrow').style.transform = 'rotate(' + (aim - heading) + 'rad)';
+  byId('distance').textContent = distance + ' m';
+  byId('objective-detail').textContent = (saved.complete ? 'Explore the valley' : 'Tracking ' + current.name);
+  activeTarget = findTarget();
+  const hint = byId('action-hint');
+  hint.hidden = !activeTarget;
+  byId('reticle').classList.toggle('ready', Boolean(activeTarget) || pulse > .2);
+  if (activeTarget) {
+    const count = trailIds.length - saved.collected.length;
+    let action = activeTarget.activated ? 'Read record' : 'Recover ember';
+    if (activeTarget.beacon) action = count ? 'Requires ' + count + ' more ' + (count === 1 ? 'ember' : 'embers') : saved.complete ? 'Read the final record' : 'Light the beacon';
+    hint.textContent = (activeTarget.beacon && count > 0 ? '' : coarse ? 'Use · ' : 'E · ') + action;
+  }
+
+  for (const target of world.targets) {
+    const x = target.x;
+    const z = target.z;
+    markerPosition.set(x, ground(x, z) + (target.beacon ? 4.9 : 6.35), z + 1.0);
+    const projection = markerPosition.project(camera);
+    const range = Math.hypot(x - player().x, z - player().z);
+    const tracked = target.id === current.id;
+    const visible = projection.z < 1 && projection.z > -1 && Math.abs(projection.x) < .84 && Math.abs(projection.y) < .78 && range > 4.5;
+    target.marker.hidden = !visible || (!tracked && (range > 23 || target.activated)) || Boolean(activeTarget);
+    if (!target.marker.hidden) {
+      const px = (projection.x * .5 + .5) * canvas.clientWidth;
+      const py = (.5 - projection.y * .5) * canvas.clientHeight;
+      target.marker.style.transform = 'translate(' + px + 'px, ' + py + 'px) translateX(-50%)';
+    }
+  }
+}
+
+function resize() {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  world.renderer.setSize(width, height, false);
+  world.camera.aspect = width / Math.max(height, 1);
+  world.camera.updateProjectionMatrix();
+}
+
+function setupInput() {
+  canvas.tabIndex = -1;
+  start.addEventListener('click', () => play({ capture: true }));
+  byId('menu-open').addEventListener('click', showOverlay);
+  byId('map-open').addEventListener('click', showMap);
+  byId('journal-open').addEventListener('click', showJournal);
+  byId('touch-use').addEventListener('click', use);
+  byId('reset-open').addEventListener('click', () => {
+    byId('reset').returnValue = '';
+    openDialog(byId('reset'));
+  });
+
+  byId('reset').addEventListener('close', () => {
+    if (byId('reset').returnValue !== 'reset') return;
+    saved = { collected: [], complete: false };
+    tracking = null;
+    entered = false;
+    persist();
+    updateProgress();
+    positionPlayer();
+    showOverlay();
+    start.focus();
+  });
+  for (const dialog of dialogs.filter((element) => element.id !== 'reset')) {
+    dialog.addEventListener('submit', () => {
+      if (running) requestLock();
+    });
+    dialog.addEventListener('close', () => {
+      if (running) canvas.focus({ preventScroll: true });
+    });
+  }
+
+  document.addEventListener('pointerlockerror', onLockError);
+  document.addEventListener('pointerlockchange', () => {
+    pendingLock = false;
+    updateControlText();
+    const locked = document.pointerLockElement === canvas;
+    const modal = dialogs.some((dialog) => dialog.open);
+    if (!locked) {
+      clearInput();
+      if (hadLock && running && !modal) {
+        showOverlay();
+        start.focus();
+      }
+    } else if (!running || modal) exitLock();
+    hadLock = locked;
+  });
+  document.addEventListener('mousemove', (event) => {
+    if (running && document.pointerLockElement === canvas) rotate(event.movementX * .0024, event.movementY * .0024);
+  });
+  canvas.addEventListener('pointerdown', (event) => {
+    if (!running || event.button !== 0) return;
+    if (document.pointerLockElement === canvas) {
+      use();
       return;
     }
-    stepIndex += 1;
-    if (stepIndex < quest.steps.length) {
-      showChallenge(quest, 'You found the first answer.');
-      return;
+    canvas.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, travel: 0 };
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    rotate(dx * .005, dy * .005);
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    drag.travel += Math.hypot(dx, dy);
+  });
+  canvas.addEventListener('pointerup', (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    if (drag.travel < 5) {
+      if (findTarget()) use();
+      else if (event.pointerType === 'mouse') requestLock();
     }
-    journey.collected.push(quest.id);
-    saveJourney();
-    updateTrail();
-    showReward(quest, true);
-  }, 'button choice'));
+    drag = null;
+  });
+  canvas.addEventListener('pointercancel', () => { drag = null; });
 
-  renderScene(quest.label + ' / ' + (stepIndex + 1) + ' of ' + quest.steps.length, quest.section, step.text, [
-    ...choices,
-    button('Get a hint', () => {
-      feedback.hidden = false;
-      feedback.textContent = step.hint;
-    }, 'button quiet'),
-  ], notice);
-}
-
-function showSummit() {
-  if (journey.complete) {
-    renderScene('The Summit Beacon', 'The Reach is alight', 'Fire rolls up the beacon. One by one, the windows in the valley answer. Your field journal now holds the records you gathered on the mountain.', [
-      button('Open your journal', showJournal),
-      resumeLink('Read the full résumé'),
-    ], 'Journey complete. All four embers recovered.');
-    return;
-  }
-  renderScene('The Northern Range', 'The Summit Beacon', 'At the top of the last stair, the valley lies quiet under snow. Place your four embers in the basin and raise the fire.', [
-    button('Light the beacon', () => {
-      journey.complete = true;
-      saveJourney();
-      updateTrail();
-      showSummit();
-    }),
-    button('Back to the trail map', jumpToTrail, 'button quiet'),
-  ]);
-}
-
-function visit(id) {
-  if (id === 'summit' && journey.collected.length < quests.length) return;
-  place = id;
-  journey.started = true;
-  saveJourney();
-  updateTrail();
-
-  if (id === 'summit') {
-    showSummit();
-    return;
+  for (const control of document.querySelectorAll('[data-move]')) {
+    const code = control.dataset.move;
+    control.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      control.setPointerCapture(event.pointerId);
+      keys.add(code);
+    });
+    control.addEventListener('lostpointercapture', () => keys.delete(code));
   }
 
-  const quest = quests.find((candidate) => candidate.id === id);
-  if (journey.collected.includes(id)) {
-    showReward(quest);
+  window.addEventListener('keydown', (event) => {
+    if (!running || dialogs.some((dialog) => dialog.open)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (movementKeys.has(event.code)) {
+      event.preventDefault();
+      keys.add(event.code);
+    } else if (!event.repeat) {
+      if (event.code === 'KeyE') use();
+      if (event.code === 'KeyM') showMap();
+      if (event.code === 'KeyJ') showJournal();
+      if (event.code === 'Escape') {
+        showOverlay();
+        start.focus();
+      }
+    }
+  });
+  window.addEventListener('keyup', (event) => keys.delete(event.code));
+  window.addEventListener('blur', clearInput);
+  window.addEventListener('resize', resize);
+}
+
+function initialize() {
+  try {
+    world = buildWorld(canvas);
+  } catch (error) {
+    start.textContent = '3D is unavailable on this device';
+    byId('intro-copy').textContent = 'Browser support for WebGL 2 is required to enter the valley. You can still read the full résumé here.';
+    byId('start-controls').hidden = true;
+    console.error('Ashen Reach could not start', error);
     return;
   }
 
-  stepIndex = 0;
-  renderScene(quest.section, quest.label, quest.setup, [
-    button('Help the keeper', () => showChallenge(quest)),
-    button('Back to the trail map', jumpToTrail, 'button quiet'),
-  ]);
+  let previous = 0;
+  let time = 0;
+  createMarkers();
+  positionPlayer();
+  resize();
+  updateProgress();
+  setupInput();
+  showOverlay();
+  start.disabled = false;
+  world.renderer.setAnimationLoop((now) => {
+    const delta = Math.min((now - previous) / 1000, .05);
+    previous = now;
+    const active = running && !dialogs.some((dialog) => dialog.open);
+    const moving = active && walk(delta);
+    time += delta;
+    pulse = Math.max(0, pulse - delta * 3);
+    world.update(time, delta, moving, running);
+    world.renderer.render(world.scene, world.camera);
+    if (active) updateHud();
+  });
 }
 
-byId('map-link').hidden = false;
-byId('map-link').addEventListener('click', jumpToTrail);
-byId('journal-link').hidden = false;
-byId('journal-link').addEventListener('click', showJournal);
-byId('reset-link').addEventListener('click', () => {
-  reset.returnValue = '';
-  reset.showModal();
-});
-reset.addEventListener('close', () => {
-  if (reset.returnValue !== 'reset') return;
-  journey = { collected: [], complete: false, started: false };
-  place = 'reach';
-  saveJourney();
-  updateTrail();
-  showOpening();
-});
-
-updateTrail();
-showOpening(false);
+initialize();

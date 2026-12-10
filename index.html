@@ -2,95 +2,112 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#141918">
-  <meta name="description" content="Explore the Ashen Reach and discover the work of Muhammadreza Haghiri, AI engineer and technical founder.">
-  <title>Ashen Reach | Muhammadreza Haghiri's Animated Résumé</title>
+  <meta name="description" content="Explore a first-person mountain adventure and discover the work of Muhammadreza Haghiri, AI engineer and technical founder.">
+  <title>Ashen Reach | First-person résumé of Muhammadreza Haghiri</title>
   <link rel="icon" href="compass.svg" type="image/svg+xml">
-  <link rel="preload" href="art/reach.webp" as="image">
   <link rel="stylesheet" href="style.css">
-  <script src="quests.js" defer></script>
-  <script src="game.js" defer></script>
+  <script type="module" src="game.js"></script>
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
-  <header class="masthead">
-    <div class="frame bar">
-      <a class="wordmark" href="./" aria-label="Ashen Reach home">
-        <img src="compass.svg" width="36" height="36" alt="">
-        <span>Ashen Reach <small>Animated résumé</small></span>
-      </a>
-      <nav aria-label="Main navigation">
-        <button id="map-link" class="nav-button" type="button" hidden>Trail map</button>
-        <button id="journal-link" class="nav-button" type="button" hidden>Journal <span id="journal-count">0/4</span></button>
-        <a class="resume-link" href="resume.html">Read résumé <span aria-hidden="true">↗</span></a>
-      </nav>
+  <main id="game" aria-label="Ashen Reach first-person adventure">
+    <canvas id="world" aria-label="First-person view of the Ashen Reach"></canvas>
+
+    <header class="hud" id="hud" hidden>
+      <div class="wordmark"><img src="compass.svg" alt="" width="34" height="34"><span>Ashen Reach</span></div>
+      <div class="compass" aria-hidden="true"><span id="direction-arrow">▲</span><strong id="heading">N</strong><span id="distance"></span></div>
+      <div class="hud-actions">
+        <button id="map-open" type="button" aria-label="Open map">Map <kbd>M</kbd></button>
+        <button id="journal-open" type="button" aria-label="Open journal">Journal <span id="count">0 / 4</span></button>
+        <button id="menu-open" type="button" aria-label="Pause game">Ⅱ</button>
+      </div>
+    </header>
+
+    <div id="markers" aria-hidden="true"></div>
+    <div id="reticle" aria-hidden="true" hidden></div>
+    <div class="action-hint" id="action-hint" hidden></div>
+    <p id="announcement" class="sr-only" role="status"></p>
+    <aside class="objective" id="objective" hidden>
+      <div class="embers" id="embers" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <p id="objective-title">Recover the four embers</p>
+      <span id="objective-detail"></span>
+    </aside>
+    <p class="controls" id="controls" hidden></p>
+
+    <div class="touch-controls" id="touch-controls" hidden>
+      <div class="dpad" aria-label="Movement controls">
+        <button data-move="KeyW" type="button" aria-label="Walk forward">▲</button>
+        <button data-move="KeyA" type="button" aria-label="Walk left">◀</button>
+        <button data-move="KeyS" type="button" aria-label="Walk backward">▼</button>
+        <button data-move="KeyD" type="button" aria-label="Walk right">▶</button>
+      </div>
+      <button class="touch-use" id="touch-use" type="button">Use</button>
     </div>
-  </header>
 
-  <main id="main" tabindex="-1">
-    <section class="scene" id="scene" aria-labelledby="scene-title" data-place="reach">
-      <div class="scene-art" aria-hidden="true"></div>
-      <div class="weather" aria-hidden="true"></div>
-      <div class="frame scene-inner">
-        <div class="scene-copy">
-          <p class="location" id="scene-location"><span aria-hidden="true">✦</span> An interactive résumé</p>
-          <h1 id="scene-title" tabindex="-1">The Ashen<br>Reach</h1>
-          <p class="identity" id="scene-identity">Muhammadreza Haghiri <span>AI Engineer &amp; Technical Founder</span></p>
-          <p class="scene-description" id="scene-description">The summit beacon has gone dark. Follow four trails through the mountains, recover its embers, and discover the work of the engineer who left them behind.</p>
-          <div class="actions" id="scene-actions">
-            <button type="button" class="button primary" id="start" hidden>Begin the journey <span aria-hidden="true">→</span></button>
-            <a class="button quiet" href="resume.html">Skip to résumé</a>
-          </div>
-          <p id="feedback" class="feedback" role="status" hidden></p>
-          <noscript><p>Enable JavaScript to play the adventure, or open the résumé above.</p></noscript>
+    <div class="overlay" id="overlay">
+      <section class="intro" aria-labelledby="intro-title">
+        <img class="crest" src="compass.svg" alt="" width="56" height="56">
+        <p class="kicker" id="intro-kicker">A first-person résumé</p>
+        <h1 id="intro-title">The Ashen Reach</h1>
+        <p class="identity" id="intro-identity">Muhammadreza Haghiri <span>AI Engineer &amp; Technical Founder</span></p>
+        <p class="intro-copy" id="intro-copy">A snowstorm has snuffed out the summit beacon. Walk the valley, recover four embers, and discover the engineer’s work along the way.</p>
+        <p class="start-controls" id="start-controls">WASD to move · Mouse to look · E to interact</p>
+        <div class="intro-actions">
+          <button type="button" id="start" class="primary" disabled>Loading the valley…</button>
+          <a class="quiet" href="resume.html">Read résumé</a>
+        </div>
+        <button id="reset-open" class="text-button" type="button" hidden>Restart adventure</button>
+        <noscript><p>Enable JavaScript to enter the valley. The résumé is available above.</p></noscript>
+      </section>
+    </div>
+
+    <dialog id="field-note" aria-labelledby="note-title">
+      <img class="note-art" id="note-art" alt="">
+      <div class="paper">
+        <p class="kicker" id="note-location"></p>
+        <h2 id="note-title"></h2>
+        <p id="note-intro"></p>
+        <div id="note-records"></div>
+        <form method="dialog" class="dialog-actions"><button class="primary" id="note-continue" type="submit">Return to the valley</button></form>
+      </div>
+    </dialog>
+    <dialog id="journal" aria-labelledby="journal-title">
+      <div class="paper">
+        <h2 id="journal-title">Field journal</h2>
+        <div id="journal-entries"></div>
+        <div class="dialog-actions">
+          <form method="dialog"><button class="primary" type="submit">Return to the valley</button></form>
+          <a class="quiet" href="resume.html">Read full résumé</a>
         </div>
       </div>
-      <span class="scene-coordinate" id="scene-coordinate" aria-hidden="true">✦ &nbsp; The Northern Range</span>
-    </section>
-
-    <section id="trail" class="frame trail" aria-labelledby="trail-title">
-      <div class="trail-heading">
-        <div>
-          <p class="kicker">The beacon trail</p>
-          <h2 id="trail-title" tabindex="-1">Four embers in the snow</h2>
+    </dialog>
+    <dialog id="map" aria-labelledby="map-title">
+      <div class="paper">
+        <h2 id="map-title">Valley map</h2>
+        <p>Choose a landmark to track it on your compass.</p>
+        <div class="map-board">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M50 93L50 12M20 71L50 65L80 71M20 42L50 39L80 42"/>
+            <text x="50" y="6">N</text>
+          </svg>
+          <div id="map-pins"></div>
+          <i id="you-pin" aria-label="Your location"></i>
         </div>
-        <div class="progress" aria-label="Ember progress">
-          <div id="embers" class="embers" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-          <span id="progress-label">0 of 4 embers found</span>
-        </div>
+        <div id="map-legend"></div>
+        <form method="dialog" class="dialog-actions"><button class="primary" type="submit">Back to the valley</button></form>
       </div>
-      <div id="trail-stops" class="stops"></div>
-    </section>
+    </dialog>
+    <dialog id="reset" aria-labelledby="reset-title">
+      <div class="paper">
+        <h2 id="reset-title">Restart the adventure?</h2>
+        <p>This clears your collected embers on this device.</p>
+        <form method="dialog" class="dialog-actions">
+          <button class="quiet" value="cancel" autofocus>Keep exploring</button>
+          <button class="primary" value="reset">Restart</button>
+        </form>
+      </div>
+    </dialog>
   </main>
-
-  <footer class="frame footer">
-    <span>Muhammadreza Haghiri</span>
-    <div>
-      <a href="https://github.com/prp-e">GitHub</a>
-      <a href="https://prp-e.github.io/resume/muhammadreza-haghiri-resume.pdf">Résumé PDF</a>
-      <button id="reset-link" type="button" hidden>Start over</button>
-    </div>
-  </footer>
-
-  <dialog id="journal" aria-labelledby="journal-title">
-    <div class="dialog-inner">
-      <form method="dialog"><button class="close" type="submit" aria-label="Close journal">×</button></form>
-      <p class="kicker">Ashen Reach</p>
-      <h2 id="journal-title">Field journal</h2>
-      <p id="journal-description"></p>
-      <div id="journal-entries"></div>
-    </div>
-  </dialog>
-  <dialog id="reset" aria-labelledby="reset-title">
-    <div class="dialog-inner">
-      <h2 id="reset-title">Start a new journey?</h2>
-      <p>This clears your collected embers on this device.</p>
-      <form method="dialog" class="actions">
-        <button class="button quiet" value="cancel" autofocus>Keep exploring</button>
-        <button class="button primary" value="reset">Start over</button>
-      </form>
-    </div>
-  </dialog>
 </body>
 </html>
