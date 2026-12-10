@@ -1,6 +1,6 @@
 import { Vector3, MathUtils } from './vendor/three.module.min.js';
 import { buildWorld, ground, sites, spawn } from './world.js';
-import { quests } from './quests.js';
+import { quests } from './records.js';
 
 const byId = (id) => document.getElementById(id);
 const canvas = byId('world');
